@@ -17,9 +17,67 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Get the pinned Metrics action with private repository support
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: stalomeow/metrics
+          ref: 4fca5f91c5432c68955ea66a8fa7c6a51f58644e # projects-v2
+          path: metrics-action
+          persist-credentials: false
+
+      # GitHub now returns compact events. The pinned plugin reads commits
+      # before checking its filter and expects full PR objects.
+      - name: Adapt the activity plugin to the current Events API
+        shell: python
+        run: |
+          from pathlib import Path
+          # The action creates its runtime env file before building the image.
+          with Path("metrics-action/.dockerignore").open("a") as ignore:
+              ignore.write("\n.env\n.git\n")
+          path = Path("metrics-action/source/plugins/activity/index.mjs")
+          source = path.read_text()
+          marker = "//Extract activity events"
+          if source.count(marker) != 1:
+              raise SystemExit("Check the Metrics activity adapter after upgrading")
+          adapter = """
+          const kinds = {
+            IssuesEvent: "issue", PullRequestEvent: "pr", ReleaseEvent: "release",
+            ForkEvent: "fork", PullRequestReviewEvent: "review", CreateEvent: "ref/create"
+          }
+          const recent = []
+          const pulls = new Map()
+          for (const event of events) {
+            const {type, payload, repo, actor} = event
+            if (!event.public || actor?.login?.toLowerCase() !== login.toLowerCase()) continue
+            if (!filter.includes(kinds[type])) continue
+            if (type === "IssuesEvent" && !payload.issue?.user) continue
+            if (type === "ForkEvent" && !payload.forkee) continue
+            if (type === "ReleaseEvent" && !payload.release) continue
+            if (type === "PullRequestEvent" || type === "PullRequestReviewEvent") {
+              const [owner, name] = repo.name.split("/")
+              const number = payload.pull_request?.number ?? payload.number
+              const key = repo.name + "#" + number
+              try {
+                if (!pulls.has(key)) {
+                  const {data} = await rest.pulls.get({owner, repo: name, pull_number: number})
+                  pulls.set(key, data)
+                }
+                payload.pull_request = pulls.get(key)
+                if (!payload.pull_request.user) continue
+                if (payload.action === "merged") payload.action = "closed"
+              } catch {
+                continue
+              }
+            }
+            recent.push(event)
+            if (recent.length >= limit) break
+          }
+          events.splice(0, events.length, ...recent)
+          """
+          path.write_text(source.replace(marker, adapter))
+
       - name: left
-        # projects-v2 includes authenticated clones for private language analysis.
-        uses: stalomeow/metrics@4fca5f91c5432c68955ea66a8fa7c6a51f58644e
+        uses: ./metrics-action
         with:
           # Private repositories require a classic PAT with repo access.
           token: ${{ secrets.METRICS_TOKEN }}
@@ -33,6 +91,13 @@ jobs:
 
           plugin_followup: yes
           plugin_followup_sections: user
+
+          # Keep private contributions in the totals but only list public events.
+          plugin_activity: yes
+          plugin_activity_limit: 5
+          plugin_activity_days: 0
+          plugin_activity_filter: issue, pr, release, fork, review, ref/create
+          plugin_activity_visibility: public
 
           plugin_languages: yes
           plugin_languages_colors: github
@@ -49,7 +114,7 @@ jobs:
       - name: right
         # Refresh achievements even if the left card failed.
         if: ${{ !cancelled() }}
-        uses: stalomeow/metrics@4fca5f91c5432c68955ea66a8fa7c6a51f58644e
+        uses: ./metrics-action
         with:
           token: ${{ secrets.METRICS_TOKEN }}
           filename: metrics.right.svg
