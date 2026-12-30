@@ -95,12 +95,32 @@ jobs:
           icon = "<svg " + icon.split("</svg>", 1)[0] + "</svg>"
           merged = """<% const mergedCount = plugins.followup?.user?.pr?.merged %>
           <div class="field">""" + icon + """
-            <%= mergedCount ?? "—" %> PR<%= mergedCount === 1 ? "" : "s" %> merged
+            <%= mergedCount ?? "—" %> Pull request<%= mergedCount === 1 ? "" : "s" %> merged
           </div>"""
           left = commits + issues + comments
-          right = (opened + merged + reviews).replace("Pull request", "PR")
+          right = opened + merged + reviews
           columns = f'<div class="row fill-width"><section>{left}</section><section>{right}</section></div>'
           path.write_text(template[:start] + columns + template[end:])
+
+      - name: Rank languages by lines and fill each column from top to bottom
+        shell: python
+        run: |
+          from pathlib import Path
+          source = Path("metrics-action/source")
+          def replace_once(file, before, after):
+              text = file.read_text()
+              if text.count(before) != 1:
+                  raise SystemExit(f"Check the language layout after upgrading {file}")
+              file.write_text(text.replace(before, after))
+
+          # Rank before the top-eight cutoff. Keep byte shares for the bar.
+          replace_once(source / "plugins/languages/index.mjs",
+              ".sort(([_an, a], [_bn, b]) => b - a)",
+              ".sort(([a, x], [b, y]) => (lines[b] ?? 0) - (lines[a] ?? 0) || y - x || a.localeCompare(b))")
+          template = source / "templates/classic/partials/languages.ejs"
+          replace_once(template, "i%rows.length === row",
+              "Math.floor(i / Math.ceil(languages.length / rows.length)) === row")
+          replace_once(template, "Most used languages", "Top languages by lines (% by bytes)")
 
       - name: left
         uses: ./metrics-action
