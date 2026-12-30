@@ -76,6 +76,32 @@ jobs:
           """
           path.write_text(source.replace(marker, adapter))
 
+      - name: Arrange Activity in two columns of three
+        shell: python
+        run: |
+          import re
+          from pathlib import Path
+          partials = Path("metrics-action/source/templates/classic/partials")
+          path = partials / "base.activity+community.ejs"
+          template = path.read_text()
+          # Keep the original header, icons, pluralization and community block.
+          start = template.index('<div class="field">', template.index("if (base.activity)"))
+          end = template.index("</section>", start)
+          commits, reviews, opened, issues, comments = re.findall(
+              r'<div class="field">.*?</div>', template[start:end], re.S
+          )
+          followup = (partials / "followup.ejs").read_text()
+          icon = followup[:followup.index("<%= section.pr.merged %>")].rsplit("<svg ", 1)[1]
+          icon = "<svg " + icon.split("</svg>", 1)[0] + "</svg>"
+          merged = """<% const mergedCount = plugins.followup?.user?.pr?.merged %>
+          <div class="field">""" + icon + """
+            <%= mergedCount ?? "—" %> PR<%= mergedCount === 1 ? "" : "s" %> merged
+          </div>"""
+          left = commits + issues + comments
+          right = (opened + merged + reviews).replace("Pull request", "PR")
+          columns = f'<div class="row fill-width"><section>{left}</section><section>{right}</section></div>'
+          path.write_text(template[:start] + columns + template[end:])
+
       - name: left
         uses: ./metrics-action
         with:
@@ -88,6 +114,7 @@ jobs:
           base: header, activity
           base_indepth: yes
           config_timezone: Asia/Shanghai
+          config_order: base.header, base.activity+community, followup, languages, activity
 
           plugin_followup: yes
           plugin_followup_sections: user
@@ -102,14 +129,10 @@ jobs:
           plugin_languages: yes
           plugin_languages_colors: github
           plugin_languages_limit: 8
-          plugin_languages_ignored: HTML, CSS, TeX, CMake, MDX
+          plugin_languages_ignored: HTML, CSS, TeX, CMake, MDX, Wolfram Language, Jupyter Notebook
           plugin_languages_details: lines, percentage
           plugin_languages_indepth: yes
           commits_authoring: TimeDegree,Hymmn0s,942734208@qq.com,timedegree12@gmail.com
-
-          plugin_rss: yes
-          plugin_rss_source: https://note.timedegree.cc/feed_rss_created.xml
-          plugin_rss_limit: 4
 
       - name: right
         # Refresh achievements even if the left card failed.
@@ -130,4 +153,7 @@ jobs:
           plugin_achievements_secrets: yes
           plugin_achievements_threshold: C
           plugin_achievements_ignored: member, worker, explorer, automator, infographile
-          config_order: topics, achievements
+          plugin_rss: yes
+          plugin_rss_source: https://note.timedegree.cc/feed_rss_created.xml
+          plugin_rss_limit: 4
+          config_order: topics, achievements, rss
